@@ -16,10 +16,10 @@ from datetime import datetime, timezone
 
 from flask import Flask, Response, jsonify, request
 
-RELAY_BUILD_ID = "ATOS_KISS_RELAY_1_8_20_DUAL_15M_SL20"
+RELAY_BUILD_ID = "ATOS_KISS_RELAY_1_8_32_MACD_B006"
 
 SERVICE_NAME = "ATOS Relay"
-RELAY_VERSION = "1.8.25-S3-TWO-STAGED"
+RELAY_VERSION = "1.8.32-MACD-B006"
 # TradingView is authoritative for event_id. Preserve incoming IDs unchanged,
 # including V7_5M_B005 and V7_15M_B005, for deduplication and MT4 ACKs.
 EXPECTED_SYSTEM = "ATOS"
@@ -398,11 +398,12 @@ def _validate_event(payload: dict) -> tuple[bool, str, int]:
     expected = {
         "KISS_V7_S3_MACD_15M_B004": "V7-S3-MACD-15M-B004",
         "KISS_V7_S3_MACD_15M_B005": "V7-S3-MACD-15M-B005",
+        "KISS_V7_S3_MACD_1H_B006": "V7-S3-MACD-1H-B006",
     }
     sid = payload.get("strategy_id")
     if sid not in expected:
-        return False, "strategy not enabled: MACD B004/B005 only", 403
-    tf = 15
+        return False, "strategy not enabled: MACD B004/B005/B006 only", 403
+    tf = 60 if sid == "KISS_V7_S3_MACD_1H_B006" else 15
     if payload.get("strategy_version") != expected[sid]:
         return False, "MACD strategy version mismatch", 400
     # Reject ambiguous IDs from the prior chart-review scripts.
@@ -420,7 +421,7 @@ def _validate_event(payload: dict) -> tuple[bool, str, int]:
         # MACD B004 and B005 share the revised 30-price-unit initial SL contract.
         # Other strategies retain their existing independent validation below.
         if isinstance(payload.get("initial_sl_distance"), bool) or payload.get("initial_sl_distance") != 30.0:
-            return False, "MACD B004/B005 initial SL must be 30 XAUUSD price units", 400
+            return False, "MACD B004/B005/B006 initial SL must be 30 XAUUSD price units", 400
         if any(k in payload for k in ("take_profit", "tp", "tp_price", "tp_distance")):
             return False, "Initial TP must be absent", 400
         if payload.get("entry_command") != "LIMIT" or payload.get("entry_source") != "REFERENCE_OPEN" or payload.get("entry_count") != 1:
