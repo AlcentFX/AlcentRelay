@@ -16,10 +16,10 @@ from datetime import datetime, timezone
 
 from flask import Flask, Response, jsonify, request
 
-RELAY_BUILD_ID = "ATOS_KISS_RELAY_1_8_32_MACD_B006"
+RELAY_BUILD_ID = "ATOS_KISS_RELAY_1_8_33_PENDING_CROSSOVER"
 
 SERVICE_NAME = "ATOS Relay"
-RELAY_VERSION = "1.8.32-MACD-B006"
+RELAY_VERSION = "1.8.33-PENDING-CROSSOVER"
 # TradingView is authoritative for event_id. Preserve incoming IDs unchanged,
 # including V7_5M_B005 and V7_15M_B005, for deduplication and MT4 ACKs.
 EXPECTED_SYSTEM = "ATOS"
@@ -58,6 +58,7 @@ ALLOWED_COMMANDS = {
     "KISS_V7_S3_MARKET_ENTRY",
     "KISS_V7_S3_LIMIT_ENTRY",
     "KISS_V7_S3_HTF_DIRECTION_PROTECT",
+    "KISS_V7_S3_CANCEL_PENDING",
     "KISS_V6_15M_DIRECTION_FLIP_PROTECT",
     "KISS_V6_1H_ZONE_PORTFOLIO_PROTECT",
     "PLACE_PENDING",
@@ -411,7 +412,7 @@ def _validate_event(payload: dict) -> tuple[bool, str, int]:
         return False, "event_id must be prefixed with the unique strategy_id", 400
     if payload.get("management_tf_minutes") != tf or payload.get("direction") not in ("BUY", "SELL"):
         return False, "S3 timeframe or direction mismatch", 400
-    if command not in ("KISS_V7_S3_LIMIT_ENTRY", "KISS_V7_S3_HTF_DIRECTION_PROTECT"):
+    if command not in ("KISS_V7_S3_LIMIT_ENTRY", "KISS_V7_S3_HTF_DIRECTION_PROTECT", "KISS_V7_S3_CANCEL_PENDING"):
         return False, "S3 command not permitted", 403
     if payload.get("execution_allowed") is not True:
         return False, "execution disabled", 403
