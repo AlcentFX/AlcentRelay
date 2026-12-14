@@ -16,10 +16,10 @@ from datetime import datetime, timezone
 
 from flask import Flask, Response, jsonify, request
 
-RELAY_BUILD_ID = "ATOS_KISS_RELAY_1_8_34_SET2"
+RELAY_BUILD_ID = "ATOS_KISS_RELAY_1_8_35_SET2"
 
 SERVICE_NAME = "ATOS Relay"
-RELAY_VERSION = "1.8.34-SET2"
+RELAY_VERSION = "1.8.35-SET2"
 # TradingView is authoritative for event_id. Preserve incoming IDs unchanged,
 # including V7_5M_B005 and V7_15M_B005, for deduplication and MT4 ACKs.
 EXPECTED_SYSTEM = "ATOS"
@@ -397,7 +397,7 @@ def _validate_event(payload: dict) -> tuple[bool, str, int]:
     # v1.8.27: isolated 15M MACD B004/B005 contracts only.
     # Frozen RSI B003 and retired S3 strategies remain blocked.
     expected = {
-        "KISS_V7_S3_MACD_15M_B004": "V7-S3-MACD-15M-B004-SET2",
+        "KISS_V7_S3_MACD_15M_B004": "V7-S3-15M-B004-SET2-SESSION",
         "KISS_V7_S3_MACD_15M_B005": "V7-S3-MACD-15M-B005-SET2",
         "KISS_V7_S3_MACD_1H_B006": "V7-S3-MACD-1H-B006-SET2",
     }
@@ -418,18 +418,23 @@ def _validate_event(payload: dict) -> tuple[bool, str, int]:
         return False, "execution disabled", 403
     if any(k in payload for k in ("lot_addition", "lots", "lot_size", "tp1_distance", "tp2_distance", "tp1_close_pct", "tp2_close_pct", "tp1_move_sl_to_ep", "profitable_action", "nonprofitable_action", "preserve_initial_sl")):
         return False, "Risk and trade-management parameters must be configured in MT4 only", 400
+    b4 = sid == "KISS_V7_S3_MACD_15M_B004"
+    if b4 and command != "KISS_V7_S3_LIMIT_ENTRY":
+        return False, "B004 session strategy accepts entry only", 403
     if command == "KISS_V7_S3_LIMIT_ENTRY":
         # MACD B004 and B005 share the revised 20-price-unit initial SL contract.
         # Other strategies retain their existing independent validation below.
-        if isinstance(payload.get("initial_sl_distance"), bool) or payload.get("initial_sl_distance") != 20.0:
-            return False, "MACD B004/B005/B006 initial SL must be 20 XAUUSD price units", 400
+        if isinstance(payload.get("initial_sl_distance"), bool) or payload.get("initial_sl_distance") != (30.0 if b4 else 20.0):
+            return False, "S3 initial SL mismatch (B004 30; B005/B006 20)", 400
         if any(k in payload for k in ("take_profit", "tp", "tp_price", "tp_distance")):
             return False, "Initial TP must be absent", 400
-        if payload.get("entry_command") != "LIMIT" or payload.get("entry_source") != "REFERENCE_OPEN" or payload.get("entry_count") != 1:
+        if payload.get("entry_command") != "LIMIT" or payload.get("entry_source") != ("REFERENCE_WICK" if b4 else "REFERENCE_OPEN") or payload.get("entry_count") != 1:
             return False, "S3 LIMIT contract mismatch", 400
         ep, close = payload.get("entry_price"), payload.get("signal_close")
         if any(isinstance(v,bool) or not isinstance(v,(int,float)) or not 30 < v < 1000000 for v in (ep,close)):
             return False, "S3 invalid prices", 400
+        if b4 and not (ep < close if payload["direction"] == "BUY" else ep > close):
+            return False, "B004 breakout direction mismatch", 400
         # Previous OPEN may be on either side of signal close; EA checks executable quote.
     else:
         if payload.get("cancel_pending") is not True:
