@@ -16,10 +16,10 @@ from datetime import datetime, timezone
 
 from flask import Flask, Response, jsonify, request
 
-RELAY_BUILD_ID = "ATOS_KISS_RELAY_1_8_35_SET2"
+RELAY_BUILD_ID = "ATOS_KISS_RELAY_1_8_36_SET2"
 
 SERVICE_NAME = "ATOS Relay"
-RELAY_VERSION = "1.8.35-SET2"
+RELAY_VERSION = "1.8.36-SET2"
 # TradingView is authoritative for event_id. Preserve incoming IDs unchanged,
 # including V7_5M_B005 and V7_15M_B005, for deduplication and MT4 ACKs.
 EXPECTED_SYSTEM = "ATOS"
@@ -380,6 +380,37 @@ def _record_rejection(payload: dict | None, reason: str) -> None:
         conn.commit()
 
 
+# B004 only: absolute dated SGT session identity (UTC epoch milliseconds).
+def _b004_session_start_ms(epoch_ms: int) -> int:
+    sgt = epoch_ms + 8 * 3_600_000
+    day = sgt - sgt % 86_400_000
+    minute = (sgt - day) // 60_000
+    if minute >= 1320:
+        start = day + 1320 * 60_000
+    elif minute >= 1020:
+        start = day + 1020 * 60_000
+    elif minute >= 600:
+        start = day + 600 * 60_000
+    else:
+        start = day - 86_400_000 + 1320 * 60_000
+    return start - 8 * 3_600_000
+
+
+def _validate_b004_session(payload: dict, now_ms: int) -> tuple[bool, str, int]:
+    start, signal = payload.get("session_start_ms"), payload.get("event_time_ms")
+    if type(start) is not int or type(signal) is not int or start <= 0:
+        return False, "B004 dated session and signal timestamps required", 400
+    if start != _b004_session_start_ms(start):
+        return False, "B004 invalid session start", 400
+    if signal < start + 1_800_000 or signal % 900_000 or _b004_session_start_ms(signal) != start:
+        return False, "B004 signal outside eligible session candle closes", 400
+    if payload.get("event_id") != f"KISS_V7_S3_MACD_15M_B004_SESSION_{start}_LIMIT":
+        return False, "B004 canonical session event ID required", 400
+    if _b004_session_start_ms(now_ms) != start or signal > now_ms + 5_000:
+        return False, "B004 expired session or future signal", 409
+    return True, "B004 session accepted", 200
+
+
 def _validate_event(payload: dict) -> tuple[bool, str, int]:
     if payload.get("system") != EXPECTED_SYSTEM:
         return False, "invalid system", 400
@@ -397,7 +428,7 @@ def _validate_event(payload: dict) -> tuple[bool, str, int]:
     # v1.8.27: isolated 15M MACD B004/B005 contracts only.
     # Frozen RSI B003 and retired S3 strategies remain blocked.
     expected = {
-        "KISS_V7_S3_MACD_15M_B004": "V7-S3-15M-B004-SET2-SESSION",
+        "KISS_V7_S3_MACD_15M_B004": "V7-S3-15M-B004-SET2-SESSION-1000-PROTECT",
         "KISS_V7_S3_MACD_15M_B005": "V7-S3-MACD-15M-B005-SET2",
         "KISS_V7_S3_MACD_1H_B006": "V7-S3-MACD-1H-B006-SET2",
     }
@@ -435,6 +466,10 @@ def _validate_event(payload: dict) -> tuple[bool, str, int]:
             return False, "S3 invalid prices", 400
         if b4 and not (ep < close if payload["direction"] == "BUY" else ep > close):
             return False, "B004 breakout direction mismatch", 400
+        if b4:
+            valid, why, code = _validate_b004_session(payload, int(time.time() * 1000))
+            if not valid:
+                return valid, why, code
         # Previous OPEN may be on either side of signal close; EA checks executable quote.
     else:
         if payload.get("cancel_pending") is not True:
