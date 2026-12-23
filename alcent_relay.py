@@ -16,10 +16,10 @@ from datetime import datetime, timezone
 
 from flask import Flask, Response, jsonify, request
 
-RELAY_BUILD_ID = "ATOS_KISS_RELAY_1_8_36_SET2"
+RELAY_BUILD_ID = "ATOS_KISS_RELAY_1_8_37_SET2"
 
 SERVICE_NAME = "ATOS Relay"
-RELAY_VERSION = "1.8.36-SET2"
+RELAY_VERSION = "1.8.37-SET2"
 # TradingView is authoritative for event_id. Preserve incoming IDs unchanged,
 # including V7_5M_B005 and V7_15M_B005, for deduplication and MT4 ACKs.
 EXPECTED_SYSTEM = "ATOS"
@@ -429,8 +429,8 @@ def _validate_event(payload: dict) -> tuple[bool, str, int]:
     # Frozen RSI B003 and retired S3 strategies remain blocked.
     expected = {
         "KISS_V7_S3_MACD_15M_B004": "V7-S3-15M-B004-SET2-SESSION-1000-PROTECT",
-        "KISS_V7_S3_MACD_15M_B005": "V7-S3-MACD-15M-B005-SET2",
-        "KISS_V7_S3_MACD_1H_B006": "V7-S3-MACD-1H-B006-SET2",
+        "KISS_V7_S3_MACD_15M_B005": "V7-S3-MACD-15M-B005-SET2-BODY",
+        "KISS_V7_S3_MACD_1H_B006": "V7-S3-MACD-1H-B006-SET2-BODY",
     }
     sid = payload.get("strategy_id")
     if sid not in expected:
@@ -459,7 +459,7 @@ def _validate_event(payload: dict) -> tuple[bool, str, int]:
             return False, "S3 initial SL mismatch (B004 30; B005/B006 20)", 400
         if any(k in payload for k in ("take_profit", "tp", "tp_price", "tp_distance")):
             return False, "Initial TP must be absent", 400
-        if payload.get("entry_command") != "LIMIT" or payload.get("entry_source") != ("REFERENCE_WICK" if b4 else "REFERENCE_OPEN") or payload.get("entry_count") != 1:
+        if payload.get("entry_command") != "LIMIT" or payload.get("entry_source") != ("REFERENCE_WICK" if b4 else "REFERENCE_BODY_EDGE") or payload.get("entry_count") != 1:
             return False, "S3 LIMIT contract mismatch", 400
         ep, close = payload.get("entry_price"), payload.get("signal_close")
         if any(isinstance(v,bool) or not isinstance(v,(int,float)) or not 30 < v < 1000000 for v in (ep,close)):
@@ -470,7 +470,7 @@ def _validate_event(payload: dict) -> tuple[bool, str, int]:
             valid, why, code = _validate_b004_session(payload, int(time.time() * 1000))
             if not valid:
                 return valid, why, code
-        # Previous OPEN may be on either side of signal close; EA checks executable quote.
+        # Previous body edge may be on either side of signal close; EA checks executable quote.
     else:
         if payload.get("cancel_pending") is not True:
             return False, "S3 protection contract invalid", 400
