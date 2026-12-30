@@ -1,4 +1,4 @@
-# ATOS Relay v1.8.39-SET2 — B004 Frozen Session | B005 Signal Slope Protection | B006 15M MACD Wick Dual Arm
+# ATOS Relay v1.8.40-SET2 — B004 Fixed 10/18/23 SGT | B005 Signal Slope Protection | B006 15M MACD Wick Dual Arm
 from __future__ import annotations
 
 import html
@@ -16,10 +16,10 @@ from datetime import datetime, timezone
 
 from flask import Flask, Response, jsonify, request
 
-RELAY_BUILD_ID = "ATOS_KISS_RELAY_1_8_39_SET2"
+RELAY_BUILD_ID = "ATOS_KISS_RELAY_1_8_40_SET2"
 
 SERVICE_NAME = "ATOS Relay"
-RELAY_VERSION = "1.8.39-SET2"
+RELAY_VERSION = "1.8.40-SET2"
 # TradingView is authoritative for event_id. Preserve incoming IDs unchanged,
 # including SET 2 B004/B005/B006, for deduplication and MT4 ACKs.
 EXPECTED_SYSTEM = "ATOS"
@@ -386,14 +386,14 @@ def _b004_session_start_ms(epoch_ms: int) -> int:
     sgt = epoch_ms + 8 * 3_600_000
     day = sgt - sgt % 86_400_000
     minute = (sgt - day) // 60_000
-    if minute >= 1320:
-        start = day + 1320 * 60_000
-    elif minute >= 1020:
-        start = day + 1020 * 60_000
+    if minute >= 1380:
+        start = day + 1380 * 60_000
+    elif minute >= 1080:
+        start = day + 1080 * 60_000
     elif minute >= 600:
         start = day + 600 * 60_000
     else:
-        start = day - 86_400_000 + 1320 * 60_000
+        start = day - 86_400_000 + 1380 * 60_000
     return start - 8 * 3_600_000
 
 
@@ -426,10 +426,10 @@ def _validate_event(payload: dict) -> tuple[bool, str, int]:
     if command not in ALLOWED_COMMANDS:
         return False, "unknown command", 400
 
-    # v1.8.39: SET 2 B004/B005/B006 isolated 15M contracts.
+    # v1.8.40: SET 2 B004/B005/B006 isolated 15M contracts.
     # Frozen RSI B003 and retired S3 strategies remain blocked.
     expected = {
-        "KISS_V7_S3_MACD_15M_B004": "V7-S3-15M-B004-SET2-SESSION-1000-PROTECT",
+        "KISS_V7_S3_MACD_15M_B004": "V7-S3-15M-B004-SET2-SESSION-1000-1800-2300-PROTECT",
         "KISS_V7_S3_MACD_15M_B005": "V7-S3-MACD-15M-B005-SET2-BODY-PROTECT",
         "KISS_V7_S3_MACD_15M_B006": "V7-S3-MACD-15M-B006-SET2-MACD-WICK-DUAL-ARM",
     }
