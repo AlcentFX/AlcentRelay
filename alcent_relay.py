@@ -1,4 +1,4 @@
-# ATOS Relay v1.8.15 — V7 5M/15M plus independent RSI B008 conditional LIMIT/MARKET routing
+# ATOS Relay v1.8.38-SET2 — B004 Frozen Session | B005 Signal Slope Protection | B006 15M MACD Retracement Wick
 from __future__ import annotations
 
 import html
@@ -16,12 +16,12 @@ from datetime import datetime, timezone
 
 from flask import Flask, Response, jsonify, request
 
-RELAY_BUILD_ID = "ATOS_KISS_RELAY_1_8_37_SET2"
+RELAY_BUILD_ID = "ATOS_KISS_RELAY_1_8_38_SET2"
 
 SERVICE_NAME = "ATOS Relay"
-RELAY_VERSION = "1.8.37-SET2"
+RELAY_VERSION = "1.8.38-SET2"
 # TradingView is authoritative for event_id. Preserve incoming IDs unchanged,
-# including V7_5M_B005 and V7_15M_B005, for deduplication and MT4 ACKs.
+# including SET 2 B004/B005/B006, for deduplication and MT4 ACKs.
 EXPECTED_SYSTEM = "ATOS"
 EXPECTED_AUTOMATION_VERSION = "1.0"
 
@@ -58,6 +58,7 @@ ALLOWED_COMMANDS = {
     "KISS_V7_S3_MARKET_ENTRY",
     "KISS_V7_S3_LIMIT_ENTRY",
     "KISS_V7_S3_HTF_DIRECTION_PROTECT",
+    "KISS_V7_S3_SLOPE_DIRECTION_PROTECT",
     "KISS_V7_S3_CANCEL_PENDING",
     "KISS_V6_15M_DIRECTION_FLIP_PROTECT",
     "KISS_V6_1H_ZONE_PORTFOLIO_PROTECT",
@@ -425,17 +426,17 @@ def _validate_event(payload: dict) -> tuple[bool, str, int]:
     if command not in ALLOWED_COMMANDS:
         return False, "unknown command", 400
 
-    # v1.8.27: isolated 15M MACD B004/B005 contracts only.
+    # v1.8.38: SET 2 B004/B005/B006 isolated 15M contracts.
     # Frozen RSI B003 and retired S3 strategies remain blocked.
     expected = {
         "KISS_V7_S3_MACD_15M_B004": "V7-S3-15M-B004-SET2-SESSION-1000-PROTECT",
-        "KISS_V7_S3_MACD_15M_B005": "V7-S3-MACD-15M-B005-SET2-BODY",
-        "KISS_V7_S3_MACD_1H_B006": "V7-S3-MACD-1H-B006-SET2-BODY",
+        "KISS_V7_S3_MACD_15M_B005": "V7-S3-MACD-15M-B005-SET2-BODY-PROTECT",
+        "KISS_V7_S3_MACD_15M_B006": "V7-S3-MACD-15M-B006-SET2-MACD-WICK",
     }
     sid = payload.get("strategy_id")
     if sid not in expected:
         return False, "strategy not enabled: MACD B004/B005/B006 only", 403
-    tf = 60 if sid == "KISS_V7_S3_MACD_1H_B006" else 15
+    tf = 15
     if payload.get("strategy_version") != expected[sid]:
         return False, "MACD strategy version mismatch", 400
     # Reject ambiguous IDs from the prior chart-review scripts.
@@ -443,23 +444,25 @@ def _validate_event(payload: dict) -> tuple[bool, str, int]:
         return False, "event_id must be prefixed with the unique strategy_id", 400
     if payload.get("management_tf_minutes") != tf or payload.get("direction") not in ("BUY", "SELL"):
         return False, "S3 timeframe or direction mismatch", 400
-    if command not in ("KISS_V7_S3_LIMIT_ENTRY", "KISS_V7_S3_HTF_DIRECTION_PROTECT", "KISS_V7_S3_CANCEL_PENDING"):
+    if command not in ("KISS_V7_S3_LIMIT_ENTRY", "KISS_V7_S3_HTF_DIRECTION_PROTECT", "KISS_V7_S3_SLOPE_DIRECTION_PROTECT", "KISS_V7_S3_CANCEL_PENDING"):
         return False, "S3 command not permitted", 403
     if payload.get("execution_allowed") is not True:
         return False, "execution disabled", 403
     if any(k in payload for k in ("lot_addition", "lots", "lot_size", "tp1_distance", "tp2_distance", "tp1_close_pct", "tp2_close_pct", "tp1_move_sl_to_ep", "profitable_action", "nonprofitable_action", "preserve_initial_sl")):
         return False, "Risk and trade-management parameters must be configured in MT4 only", 400
     b4 = sid == "KISS_V7_S3_MACD_15M_B004"
+    b6 = sid == "KISS_V7_S3_MACD_15M_B006"
     if b4 and command != "KISS_V7_S3_LIMIT_ENTRY":
         return False, "B004 session strategy accepts entry only", 403
+    if b6 and command == "KISS_V7_S3_CANCEL_PENDING":
+        return False, "B006 uses full slope/HTF protection only", 403
     if command == "KISS_V7_S3_LIMIT_ENTRY":
-        # MACD B004 and B005 share the revised 20-price-unit initial SL contract.
-        # Other strategies retain their existing independent validation below.
-        if isinstance(payload.get("initial_sl_distance"), bool) or payload.get("initial_sl_distance") != (30.0 if b4 else 20.0):
-            return False, "S3 initial SL mismatch (B004 30; B005/B006 20)", 400
+        required_sl = 30.0 if b4 else (10.0 if b6 else 20.0)
+        if isinstance(payload.get("initial_sl_distance"), bool) or payload.get("initial_sl_distance") != required_sl:
+            return False, ("S3 initial SL mismatch (B004 30; B005/B006 20)" if b4 else "S3 initial SL mismatch (B005 20; B006 10)"), 400
         if any(k in payload for k in ("take_profit", "tp", "tp_price", "tp_distance")):
             return False, "Initial TP must be absent", 400
-        if payload.get("entry_command") != "LIMIT" or payload.get("entry_source") != ("REFERENCE_WICK" if b4 else "REFERENCE_BODY_EDGE") or payload.get("entry_count") != 1:
+        if payload.get("entry_command") != "LIMIT" or payload.get("entry_source") != ("REFERENCE_WICK" if b4 else ("REFERENCE_COLOR_WICK" if b6 else "REFERENCE_BODY_EDGE")) or payload.get("entry_count") != 1:
             return False, "S3 LIMIT contract mismatch", 400
         ep, close = payload.get("entry_price"), payload.get("signal_close")
         if any(isinstance(v,bool) or not isinstance(v,(int,float)) or not 30 < v < 1000000 for v in (ep,close)):
@@ -470,7 +473,7 @@ def _validate_event(payload: dict) -> tuple[bool, str, int]:
             valid, why, code = _validate_b004_session(payload, int(time.time() * 1000))
             if not valid:
                 return valid, why, code
-        # Previous body edge may be on either side of signal close; EA checks executable quote.
+        # B005 body edge / B006 color wick may be on either side of signal close; EA checks executable quote.
     else:
         if payload.get("cancel_pending") is not True:
             return False, "S3 protection contract invalid", 400
