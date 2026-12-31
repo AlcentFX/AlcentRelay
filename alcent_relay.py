@@ -1,4 +1,4 @@
-# ATOS Relay v1.8.40-SET2 — B004 Fixed 10/18/23 SGT | B005 Signal Slope Protection | B006 15M MACD Wick Dual Arm
+# ATOS Relay v1.8.41-SET2 — B004 Market SL20 10/18/23 SGT | B005 Signal Slope Protection | B006 15M MACD Wick Dual Arm
 from __future__ import annotations
 
 import html
@@ -16,10 +16,10 @@ from datetime import datetime, timezone
 
 from flask import Flask, Response, jsonify, request
 
-RELAY_BUILD_ID = "ATOS_KISS_RELAY_1_8_40_SET2"
+RELAY_BUILD_ID = "ATOS_KISS_RELAY_1_8_41_SET2"
 
 SERVICE_NAME = "ATOS Relay"
-RELAY_VERSION = "1.8.40-SET2"
+RELAY_VERSION = "1.8.41-SET2"
 # TradingView is authoritative for event_id. Preserve incoming IDs unchanged,
 # including SET 2 B004/B005/B006, for deduplication and MT4 ACKs.
 EXPECTED_SYSTEM = "ATOS"
@@ -409,6 +409,9 @@ def _validate_b004_session(payload: dict, now_ms: int) -> tuple[bool, str, int]:
         return False, "B004 canonical session event ID required", 400
     if _b004_session_start_ms(now_ms) != start or signal > now_ms + 5_000:
         return False, "B004 expired session or future signal", 409
+    # MARKET-only B004 must not execute hours after its breakout.
+    if now_ms - signal > max(1, DEFAULT_STALE_ENTRY_MINUTES) * 60_000:
+        return False, "B004 stale market signal", 409
     return True, "B004 session accepted", 200
 
 
@@ -426,10 +429,10 @@ def _validate_event(payload: dict) -> tuple[bool, str, int]:
     if command not in ALLOWED_COMMANDS:
         return False, "unknown command", 400
 
-    # v1.8.40: SET 2 B004/B005/B006 isolated 15M contracts.
+    # v1.8.41: SET 2 B004/B005/B006 isolated 15M contracts.
     # Frozen RSI B003 and retired S3 strategies remain blocked.
     expected = {
-        "KISS_V7_S3_MACD_15M_B004": "V7-S3-15M-B004-SET2-SESSION-1000-1800-2300-PROTECT",
+        "KISS_V7_S3_MACD_15M_B004": "V7-S3-15M-B004-SET2-SESSION-1000-1800-2300-PROTECT-MARKET-SL20",
         "KISS_V7_S3_MACD_15M_B005": "V7-S3-MACD-15M-B005-SET2-BODY-PROTECT",
         "KISS_V7_S3_MACD_15M_B006": "V7-S3-MACD-15M-B006-SET2-MACD-WICK-DUAL-ARM",
     }
@@ -444,7 +447,7 @@ def _validate_event(payload: dict) -> tuple[bool, str, int]:
         return False, "event_id must be prefixed with the unique strategy_id", 400
     if payload.get("management_tf_minutes") != tf or payload.get("direction") not in ("BUY", "SELL"):
         return False, "S3 timeframe or direction mismatch", 400
-    if command not in ("KISS_V7_S3_LIMIT_ENTRY", "KISS_V7_S3_HTF_DIRECTION_PROTECT", "KISS_V7_S3_SLOPE_DIRECTION_PROTECT", "KISS_V7_S3_CANCEL_PENDING"):
+    if command not in ("KISS_V7_S3_MARKET_ENTRY", "KISS_V7_S3_LIMIT_ENTRY", "KISS_V7_S3_HTF_DIRECTION_PROTECT", "KISS_V7_S3_SLOPE_DIRECTION_PROTECT", "KISS_V7_S3_CANCEL_PENDING"):
         return False, "S3 command not permitted", 403
     if payload.get("execution_allowed") is not True:
         return False, "execution disabled", 403
@@ -452,27 +455,38 @@ def _validate_event(payload: dict) -> tuple[bool, str, int]:
         return False, "Risk and trade-management parameters must be configured in MT4 only", 400
     b4 = sid == "KISS_V7_S3_MACD_15M_B004"
     b6 = sid == "KISS_V7_S3_MACD_15M_B006"
-    if b4 and command != "KISS_V7_S3_LIMIT_ENTRY":
-        return False, "B004 session strategy accepts entry only", 403
+    if b4 and command != "KISS_V7_S3_MARKET_ENTRY":
+        return False, "B004 accepts MARKET entry only", 403
+    if not b4 and command == "KISS_V7_S3_MARKET_ENTRY":
+        return False, "MARKET entry is reserved for B004", 403
     if b6 and command == "KISS_V7_S3_CANCEL_PENDING":
         return False, "B006 uses full slope/HTF protection only", 403
-    if command == "KISS_V7_S3_LIMIT_ENTRY":
-        required_sl = 30.0 if b4 else (10.0 if b6 else 20.0)
+    if b4:
+        if isinstance(payload.get("initial_sl_distance"), bool) or payload.get("initial_sl_distance") != 20.0:
+            return False, "B004 initial SL must be 20", 400
+        if any(k in payload for k in ("entry_price", "take_profit", "tp", "tp_price", "tp_distance")):
+            return False, "B004 MARKET must not specify entry price or initial TP", 400
+        if payload.get("entry_command") != "MARKET" or payload.get("entry_source") != "SESSION_BREAKOUT_MARKET" or type(payload.get("entry_count")) is not int or payload.get("entry_count") != 1:
+            return False, "B004 MARKET contract mismatch", 400
+        reference, close = payload.get("breakout_reference"), payload.get("signal_close")
+        if any(isinstance(v,bool) or not isinstance(v,(int,float)) or not 30 < v < 1000000 for v in (reference,close)):
+            return False, "B004 invalid breakout prices", 400
+        if not (reference < close if payload["direction"] == "BUY" else reference > close):
+            return False, "B004 breakout direction mismatch", 400
+        valid, why, code = _validate_b004_session(payload, int(time.time() * 1000))
+        if not valid:
+            return valid, why, code
+    elif command == "KISS_V7_S3_LIMIT_ENTRY":
+        required_sl = 10.0 if b6 else 20.0
         if isinstance(payload.get("initial_sl_distance"), bool) or payload.get("initial_sl_distance") != required_sl:
-            return False, ("S3 initial SL mismatch (B004 30; B005/B006 20)" if b4 else "S3 initial SL mismatch (B005 20; B006 10)"), 400
+            return False, "S3 initial SL mismatch (B005 20; B006 10)", 400
         if any(k in payload for k in ("take_profit", "tp", "tp_price", "tp_distance")):
             return False, "Initial TP must be absent", 400
-        if payload.get("entry_command") != "LIMIT" or payload.get("entry_source") != ("REFERENCE_WICK" if b4 else ("REFERENCE_COLOR_WICK" if b6 else "REFERENCE_BODY_EDGE")) or payload.get("entry_count") != 1:
+        if payload.get("entry_command") != "LIMIT" or payload.get("entry_source") != ("REFERENCE_COLOR_WICK" if b6 else "REFERENCE_BODY_EDGE") or payload.get("entry_count") != 1:
             return False, "S3 LIMIT contract mismatch", 400
         ep, close = payload.get("entry_price"), payload.get("signal_close")
         if any(isinstance(v,bool) or not isinstance(v,(int,float)) or not 30 < v < 1000000 for v in (ep,close)):
             return False, "S3 invalid prices", 400
-        if b4 and not (ep < close if payload["direction"] == "BUY" else ep > close):
-            return False, "B004 breakout direction mismatch", 400
-        if b4:
-            valid, why, code = _validate_b004_session(payload, int(time.time() * 1000))
-            if not valid:
-                return valid, why, code
         # B005 body edge / B006 color wick may be on either side of signal close; EA checks executable quote.
     else:
         if payload.get("cancel_pending") is not True:
